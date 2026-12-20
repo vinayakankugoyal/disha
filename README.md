@@ -42,10 +42,10 @@ For a debug build that also runs on x86 emulators: `./gradlew assembleDebug`. Th
 
 ## Releasing
 
-Tag a commit and push the tag. GitHub Actions builds the signed APK and publishes it as a release:
+Tag a commit with a `vX.Y.Z` version and push the tag. GitHub Actions builds the signed APK and publishes it as a release:
 
 ```sh
-git tag v0.2 && git push origin v0.2
+git tag v0.2.0 && git push origin v0.2.0
 ```
 
 Releases are signed with the Disha key. GitHub has it in the `DISHA_KEYSTORE_B64` and `DISHA_KEYSTORE_PASSWORD` secrets, and local builds read it from `~/.android/disha-release.properties` (`storeFile=…`, `password=…`). Without that file, local release builds use the debug key and can't install over a released version without uninstalling first.

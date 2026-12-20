@@ -1,9 +1,9 @@
-# Push a tag like v0.2 to build a signed APK and publish it as a GitHub release.
+# Push a tag like v0.2.0 to build a signed APK and publish it as a GitHub release.
 name: release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*.*"]
 
 permissions:
   contents: write
