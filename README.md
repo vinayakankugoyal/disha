@@ -3,7 +3,9 @@
 An ad-free Android app for getting around New York City by **subway**, **Citi Bike** and **on foot**, on a 3D map.
 
 - **3D city map**: real building heights from OpenStreetMap, light and night themes (follows your phone), the subway network drawn in official MTA colours, and a tilted camera lined up with the Manhattan grid.
-- **Subway directions**: computed on your phone from the MTA schedule, using **live train times** when you're leaving now. It shows where to board, which lines also work, the next few trains, transfers, and a leave-by time.
+- **Search on the map**: results drop onto the map as colourful pins while you type, and the map narrows in as the list gets shorter. Pick one and the camera swoops down to it in 3D. Prefer a plain list? One tap in the search bar switches, and it remembers.
+- **Subway directions**: computed on your phone from the MTA schedule, using **live train times** when you're leaving now. It shows where to board, which lines also work, the next few trains, transfers, and a leave-by time. You get up to 10 options, covering the lines within a 15-minute walk of the start and of the destination, not just the fastest.
+- **Train tuner**: decide how options are ranked. Watch them race as bars along a clock while you set how much a transfer or a walk costs you, or how far you'll walk to a station.
 - **Citi Bike**: walks you to the nearest dock with bikes, routes the ride on bike-friendly streets, and picks a drop-off dock with free spaces (live availability). It warns when a ride goes past the 30-minute limit.
 - **Walking**: turn-by-turn steps.
 - **Navigation mode**: follows you at street level in 3D, with the next instruction at the top.
@@ -14,8 +16,9 @@ No accounts, no ads, no Google services, no tracking. Everything it uses is free
 | What | Source |
 |---|---|
 | Map tiles and 3D buildings | [OpenFreeMap](https://openfreemap.org) (OpenStreetMap data) |
-| Place search | [Photon](https://photon.komoot.io) (OpenStreetMap) |
-| Street addresses | [NYC GeoSearch](https://geosearch.planninglabs.nyc) (NYC Planning's official address list) |
+| Place search (shops, landmarks, neighbourhoods) | [Photon](https://photon.komoot.io) (OpenStreetMap) |
+| Address search (anything starting with a house number) | [NYC GeoSearch](https://geosearch.planninglabs.nyc) (NYC Planning's official address list) |
+| Station search | The MTA schedule below, searched on the phone |
 | Walking and cycling routes | [Valhalla](https://valhalla1.openstreetmap.de) public server (FOSSGIS) |
 | Subway schedule | MTA GTFS, downloaded on first launch and refreshed weekly |
 | Live subway times | MTA GTFS-realtime feeds |
@@ -62,8 +65,8 @@ Releases are signed with the Disha key. GitHub has it in the `DISHA_KEYSTORE_B64
 
 - `app/src/main/assets/map/style.json`: the map style (3D buildings, lighting, route layers). Colours are filled in from `map/MapStyle.kt`.
 - `data/`: MTA GTFS import (`GtfsImporter`), live trains (`Realtime`), search (`Geocoder`).
-- `routing/`: subway planner (`SubwayRouter`, RAPTOR algorithm), `CitiBike`, `StreetRouter` (Valhalla).
-- `ui/`: Compose screens: map, search, directions sheet, navigation.
+- `routing/`: subway planner (`SubwayRouter`, RAPTOR algorithm), how its options are ranked (`TrainPrefs`), `CitiBike`, `StreetRouter` (Valhalla).
+- `ui/`: Compose screens: map, map search (`MapSearch`), directions sheet, Train tuner, navigation.
 
 ## License
 
