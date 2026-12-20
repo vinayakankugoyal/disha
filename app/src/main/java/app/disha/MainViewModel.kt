@@ -1,0 +1,223 @@
+package app.disha
+
+import android.app.Application
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import app.disha.data.Geocoder
+import app.disha.data.LatLon
+import app.disha.data.Place
+import app.disha.data.Realtime
+import app.disha.data.SubwayRepository
+import app.disha.data.SubwayState
+import app.disha.routing.CitiBike
+import app.disha.routing.Journey
+import app.disha.routing.JourneyResult
+import app.disha.routing.Leg
+import app.disha.routing.Mode
+import app.disha.routing.StreetRouter
+import app.disha.routing.SubwayRouter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+    private val subwayRepo = SubwayRepository(app)
+    val subway = subwayRepo.state
+    private var router: Pair<Any, SubwayRouter>? = null
+    private val prefs = app.getSharedPreferences("disha", Context.MODE_PRIVATE)
+
+    var location by mutableStateOf<LatLon?>(null); private set
+
+    // Search
+    var searchOpen by mutableStateOf(false); private set
+    var searchingFor by mutableStateOf(Target.DESTINATION); private set
+    var query by mutableStateOf(""); private set
+    var results by mutableStateOf<List<Place>>(emptyList()); private set
+    var searching by mutableStateOf(false); private set
+    var searchError by mutableStateOf<String?>(null); private set
+    var recents by mutableStateOf(loadRecents()); private set
+    private var searchJob: Job? = null
+
+    // Directions
+    var origin by mutableStateOf<Place?>(null); private set // null = my location
+    var destination by mutableStateOf<Place?>(null); private set
+    var journeys by mutableStateOf<Map<Mode, JourneyResult>>(emptyMap()); private set
+    var selectedMode by mutableStateOf<Mode?>(null); private set
+    var subwayOption by mutableStateOf(0); private set
+    private var planJob: Job? = null
+
+    // Navigation
+    var navigating by mutableStateOf(false); private set
+
+    enum class Target { ORIGIN, DESTINATION }
+
+    init { loadSubway() }
+
+    fun loadSubway() { viewModelScope.launch { subwayRepo.load() } }
+
+    fun updateLocation(p: LatLon) {
+        val first = location == null
+        location = p
+        if (first && destination != null && origin == null) plan()
+    }
+
+    fun openSearch(target: Target = Target.DESTINATION) {
+        searchingFor = target; searchOpen = true; query = ""; results = emptyList(); searchError = null
+    }
+
+    fun closeSearch() { searchOpen = false; searchJob?.cancel() }
+
+    fun onQuery(q: String) {
+        query = q
+        searchJob?.cancel()
+        if (q.trim().length < 2) { results = emptyList(); searching = false; return }
+        searchJob = viewModelScope.launch {
+            delay(280)
+            searching = true; searchError = null
+            try {
+                results = Geocoder.search(q, location, (subway.value as? SubwayState.Ready)?.data)
+            } catch (e: Exception) {
+                searchError = "Search isn't reachable right now"
+            } finally { searching = false }
+        }
+    }
+
+    fun choose(place: Place) {
+        closeSearch()
+        if (place.kind != Place.Kind.MY_LOCATION) remember(place)
+        if (searchingFor == Target.ORIGIN) origin = place.takeIf { it.kind != Place.Kind.MY_LOCATION } else destination = place
+        selectedMode = null
+        plan()
+    }
+
+    fun swap() {
+        val d = destination ?: return
+        val here = location ?: return
+        val o = origin ?: Place("My location", "", here, Place.Kind.MY_LOCATION)
+        if (o.kind == Place.Kind.MY_LOCATION) { origin = d; destination = o } else { origin = if (d.kind == Place.Kind.MY_LOCATION) null else d; destination = o }
+        selectedMode = null
+        plan()
+    }
+
+    fun clear() {
+        planJob?.cancel(); navigating = false
+        destination = null; origin = null; journeys = emptyMap(); selectedMode = null
+    }
+
+    fun select(mode: Mode) { selectedMode = mode; if (mode == Mode.SUBWAY) refineSubway(subwayOption) }
+
+    fun selectSubwayOption(i: Int) { subwayOption = i; refineSubway(i) }
+
+    /** The journey drawn on the map: the chosen mode, or the fastest one until the user picks. */
+    fun shownJourney(): Journey? {
+        val mode = selectedMode ?: journeys.entries
+            .mapNotNull { (m, r) -> (r as? JourneyResult.Ok)?.options?.firstOrNull()?.let { m to it } }
+            .minByOrNull { it.second.arrive }?.first ?: return null
+        val opts = (journeys[mode] as? JourneyResult.Ok)?.options ?: return null
+        return if (mode == Mode.SUBWAY) opts.getOrNull(subwayOption) ?: opts.firstOrNull() else opts.firstOrNull()
+    }
+
+    fun shownMode(): Mode? = shownJourney()?.mode
+
+    fun startNavigation() { if (shownJourney() != null) navigating = true }
+    fun stopNavigation() { navigating = false }
+
+    fun plan() {
+        val dest = destination ?: return
+        val from = (origin ?: location?.let { Place("My location", "", it, Place.Kind.MY_LOCATION) })
+        planJob?.cancel()
+        subwayOption = 0
+        if (from == null) {
+            journeys = Mode.entries.associateWith { JourneyResult.Error("Waiting for your location…") }
+            return
+        }
+        journeys = Mode.entries.associateWith { JourneyResult.Loading }
+        val now = System.currentTimeMillis() / 1000
+        planJob = viewModelScope.launch {
+            launch {
+                set(Mode.WALK) {
+                    val r = StreetRouter.walk(from.pos, dest.pos)
+                    listOf(Journey(Mode.WALK, listOf(Leg.Walk(r.path, r.seconds, r.meters, r.steps, dest.name)), now, now + r.seconds, cost = "Free"))
+                }
+            }
+            launch { set(Mode.BIKE) { listOf(CitiBike.plan(from.pos, dest.pos, now)) } }
+            launch {
+                set(Mode.SUBWAY) {
+                    val ready = subway.first { it is SubwayState.Ready } as SubwayState.Ready
+                    val r = routerFor(ready)
+                    val live = runCatching { Realtime.snapshot(ready.data) }.getOrNull()
+                    val opts = withContext(Dispatchers.Default) { r.plan(from.pos, dest.pos, now, live) }
+                    if (opts.isEmpty()) throw IllegalStateException("No subway route found")
+                    opts
+                }
+                refineSubway(0)
+            }
+        }
+    }
+
+    private suspend fun set(mode: Mode, block: suspend () -> List<Journey>) {
+        // Compute first, then merge into the *current* map so parallel results don't overwrite each other.
+        val result = try {
+            JourneyResult.Ok(block())
+        } catch (e: CitiBike.NoBikeTrip) {
+            JourneyResult.Error(e.message ?: "Unavailable")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            JourneyResult.Error(if (mode == Mode.SUBWAY && e is IllegalStateException) e.message!! else "Couldn't get directions")
+        }
+        journeys = journeys + (mode to result)
+    }
+
+    /** Replaces the straight-line walking estimates of a subway option with real walking routes. */
+    private fun refineSubway(i: Int) {
+        val ok = journeys[Mode.SUBWAY] as? JourneyResult.Ok ?: return
+        val j = ok.options.getOrNull(i) ?: return
+        val ready = subway.value as? SubwayState.Ready ?: return
+        viewModelScope.launch {
+            val r = routerFor(ready)
+            if (j.legs.none { it is Leg.Walk && it.estimated && it.path.size == 2 && !it.toName.startsWith("Transfer") }) return@launch
+            val legs = j.legs.map { leg ->
+                if (leg is Leg.Walk && leg.estimated && !leg.toName.startsWith("Transfer")) runCatching {
+                    val w = StreetRouter.walk(leg.path.first(), leg.path.last())
+                    Leg.Walk(w.path, w.seconds, w.meters, w.steps, leg.toName)
+                }.getOrDefault(leg) else leg
+            }
+            val refined = r.withWaits(legs)
+            val cur = journeys[Mode.SUBWAY] as? JourneyResult.Ok ?: return@launch
+            if (cur.options.getOrNull(i) !== j) return@launch
+            journeys = journeys + (Mode.SUBWAY to JourneyResult.Ok(cur.options.toMutableList().also { it[i] = refined }))
+        }
+    }
+
+    private fun routerFor(ready: SubwayState.Ready): SubwayRouter =
+        router?.takeIf { it.first === ready.data }?.second ?: SubwayRouter(ready.data).also { router = ready.data to it }
+
+    private fun remember(p: Place) {
+        recents = (listOf(p) + recents.filter { it.name != p.name || it.address != p.address }).take(8)
+        val arr = JSONArray()
+        recents.forEach {
+            arr.put(JSONObject().put("n", it.name).put("a", it.address).put("lat", it.pos.lat).put("lon", it.pos.lon)
+                .put("k", it.kind.name).put("s", it.stationIndex).put("r", it.routes.joinToString(" ")))
+        }
+        prefs.edit().putString("recents", arr.toString()).apply()
+    }
+
+    private fun loadRecents(): List<Place> = runCatching {
+        val arr = JSONArray(prefs.getString("recents", "[]"))
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            Place(o.getString("n"), o.getString("a"), LatLon(o.getDouble("lat"), o.getDouble("lon")),
+                Place.Kind.valueOf(o.getString("k")), o.getInt("s"), o.getString("r").split(' ').filter { it.isNotEmpty() })
+        }
+    }.getOrDefault(emptyList())
+}
