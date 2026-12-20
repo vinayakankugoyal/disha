@@ -114,7 +114,7 @@ fun MapSearch(
 ) {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.statusBarsPadding().onGloballyPositioned { onTop((it.positionInRoot().y + it.size.height).roundToInt()) }) {
-            SearchField(vm, "Search places, addresses, stations", shadow = 8.dp, onSubmit = { items.firstOrNull()?.let(onPick) })
+            SearchField(vm, "Search places, addresses, stations", shadow = 8.dp, onSubmit = { items.firstOrNull()?.let(onPick) }, listView = false)
         }
         LaunchedEffect(items) { if (items.isNotEmpty()) list.scrollToItem(0) }
         AnimatedVisibility(

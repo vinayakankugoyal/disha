@@ -79,6 +79,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeSearch() { searchOpen = false; searchJob?.cancel() }
 
+    /** Where-to search shows results as pins on the map, or as a list. Remembered between searches. */
+    var searchAsList by mutableStateOf(prefs.getBoolean("searchAsList", false)); private set
+    fun toggleSearchView() { searchAsList = !searchAsList; prefs.edit().putBoolean("searchAsList", searchAsList).apply() }
+
     fun onQuery(q: String) {
         query = q
         searchJob?.cancel()

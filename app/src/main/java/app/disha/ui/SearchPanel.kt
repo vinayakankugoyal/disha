@@ -24,8 +24,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Place
@@ -65,7 +67,10 @@ import app.disha.data.SubwayData
 
 /** The search box: back, the query (focused on open), and a spinner or clear button. */
 @Composable
-fun SearchField(vm: MainViewModel, placeholder: String, shadow: Dp, onSubmit: () -> Unit, modifier: Modifier = Modifier) {
+fun SearchField(
+    vm: MainViewModel, placeholder: String, shadow: Dp, onSubmit: () -> Unit, modifier: Modifier = Modifier,
+    listView: Boolean? = null, // set to show the map / list switch
+) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     Surface(
@@ -89,12 +94,16 @@ fun SearchField(vm: MainViewModel, placeholder: String, shadow: Dp, onSubmit: ()
                 vm.searching -> CircularProgressIndicator(Modifier.padding(end = 16.dp).size(20.dp), strokeWidth = 2.dp)
                 vm.query.isNotEmpty() -> IconButton(onClick = { vm.onQuery("") }) { Icon(Icons.Rounded.Close, "Clear") }
             }
+            if (listView != null) IconButton(onClick = vm::toggleSearchView) {
+                if (listView) Icon(Icons.Rounded.Map, "Show on map", tint = MaterialTheme.colorScheme.primary)
+                else Icon(Icons.AutoMirrored.Rounded.List, "Show as list", tint = MaterialTheme.colorScheme.primary)
+            }
         }
     }
 }
 
 @Composable
-fun SearchPanel(vm: MainViewModel, subway: SubwayData?) {
+fun SearchPanel(vm: MainViewModel, subway: SubwayData?, onPick: (Place) -> Unit = vm::choose) {
     val forOrigin = vm.searchingFor == MainViewModel.Target.ORIGIN
     var editing by remember { mutableStateOf<Place?>(null) }
     editing?.let { p -> SavePlaceDialog(vm, p) { editing = null } }
@@ -109,7 +118,8 @@ fun SearchPanel(vm: MainViewModel, subway: SubwayData?) {
         Column(Modifier.statusBarsPadding().imePadding()) {
             SearchField(
                 vm, if (forOrigin) "Choose starting point" else "Search places, addresses, stations", shadow = 3.dp,
-                onSubmit = { (savedHits.firstOrNull()?.place ?: results.firstOrNull())?.let(vm::choose) },
+                onSubmit = { (savedHits.firstOrNull()?.place ?: results.firstOrNull())?.let(onPick) },
+                listView = if (forOrigin) null else true,
             )
 
             LazyColumn(Modifier.fillMaxSize()) {
@@ -121,11 +131,11 @@ fun SearchPanel(vm: MainViewModel, subway: SubwayData?) {
                     }
                     if (vm.saved.isNotEmpty()) {
                         item { SectionTitle("Saved") }
-                        items(vm.saved) { s -> SavedRow(s, vm.location, subway, onEdit = { editing = s.place }) { vm.choose(s.place) } }
+                        items(vm.saved) { s -> SavedRow(s, vm.location, subway, onEdit = { editing = s.place }) { onPick(s.place) } }
                     }
                     if (recents.isNotEmpty()) {
                         item { SectionTitle("Recent") }
-                        items(recents) { p -> PlaceRow(p, vm.location, subway, recent = true) { vm.choose(p) } }
+                        items(recents) { p -> PlaceRow(p, vm.location, subway, recent = true) { onPick(p) } }
                     } else if (!forOrigin && vm.saved.isEmpty()) item {
                         Text(
                             "Try a station like “Union Sq”, a place like “MoMA”, or an address.",
@@ -135,11 +145,11 @@ fun SearchPanel(vm: MainViewModel, subway: SubwayData?) {
                     }
                 } else {
                     vm.searchError?.let { e -> item { Text(e, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(24.dp)) } }
-                    items(savedHits) { s -> SavedRow(s, vm.location, subway, onEdit = { editing = s.place }) { vm.choose(s.place) } }
+                    items(savedHits) { s -> SavedRow(s, vm.location, subway, onEdit = { editing = s.place }) { onPick(s.place) } }
                     if (!vm.searching && results.isEmpty() && savedHits.isEmpty() && vm.searchError == null && vm.query.trim().length >= 2) item {
                         Text("No matches in New York City", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
                     }
-                    items(results) { p -> PlaceRow(p, vm.location, subway, recent = false) { vm.choose(p) } }
+                    items(results) { p -> PlaceRow(p, vm.location, subway, recent = false) { onPick(p) } }
                 }
             }
         }

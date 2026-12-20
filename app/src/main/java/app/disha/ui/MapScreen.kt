@@ -151,7 +151,7 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
     var searchBottom by remember { mutableIntStateOf(0) }
     val resultList = rememberLazyListState()
     val focusedCard by remember { derivedStateOf { centeredCard(resultList) } }
-    val mapSearch = vm.searchOpen && vm.searchingFor == MainViewModel.Target.DESTINATION
+    val mapSearch = vm.searchOpen && vm.searchingFor == MainViewModel.Target.DESTINATION && !vm.searchAsList
     val items = if (mapSearch) searchItems(vm) else emptyList()
     val keyboard = LocalSoftwareKeyboardController.current
     val navBottomPx = WindowInsets.navigationBars.getBottom(density).coerceAtLeast(48)
@@ -425,8 +425,8 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
             vm, (subway as? SubwayState.Ready)?.data, items, resultList, focusedCard, picking = flying != null,
             screenHeight = mapView.height, onTop = { searchTop = it }, onBottom = { searchBottom = it }, onPick = { flying = it.place },
         )
-        AnimatedVisibility(vm.searchOpen && !mapSearch, enter = fadeIn() + slideInVertically { it / 12 }, exit = fadeOut() + slideOutVertically { it / 12 }) {
-            SearchPanel(vm, (subway as? SubwayState.Ready)?.data)
+        AnimatedVisibility(vm.searchOpen && !mapSearch && flying == null, enter = fadeIn() + slideInVertically { it / 12 }, exit = fadeOut() + slideOutVertically { it / 12 }) {
+            SearchPanel(vm, (subway as? SubwayState.Ready)?.data) { p -> if (vm.searchingFor == MainViewModel.Target.DESTINATION) flying = p else vm.choose(p) }
         }
     }
 }
