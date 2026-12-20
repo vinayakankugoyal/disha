@@ -22,7 +22,7 @@ object Net {
         } finally { c.disconnect() }
     }
 
-    suspend fun getJson(url: String): JSONObject = JSONObject(String(bytes(url)))
+    suspend fun getJson(url: String, timeoutMs: Int = 15_000): JSONObject = JSONObject(String(bytes(url, timeoutMs)))
 
     suspend fun postJson(url: String, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
         val c = URL(url).openConnection() as HttpURLConnection

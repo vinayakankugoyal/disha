@@ -15,6 +15,7 @@ No accounts, no ads, no Google services, no tracking. Everything it uses is free
 |---|---|
 | Map tiles and 3D buildings | [OpenFreeMap](https://openfreemap.org) (OpenStreetMap data) |
 | Place search | [Photon](https://photon.komoot.io) (OpenStreetMap) |
+| Street addresses | [NYC GeoSearch](https://geosearch.planninglabs.nyc) (NYC Planning's official address list) |
 | Walking and cycling routes | [Valhalla](https://valhalla1.openstreetmap.de) public server (FOSSGIS) |
 | Subway schedule | MTA GTFS, downloaded on first launch and refreshed weekly |
 | Live subway times | MTA GTFS-realtime feeds |
