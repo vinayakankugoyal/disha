@@ -10,7 +10,11 @@ import androidx.lifecycle.viewModelScope
 import app.disha.data.Geocoder
 import app.disha.data.LatLon
 import app.disha.data.Place
+import app.disha.data.PlaceJson
 import app.disha.data.Realtime
+import app.disha.data.SavedPlace
+import app.disha.data.ordered
+import app.disha.data.sameAs
 import app.disha.data.SubwayRepository
 import app.disha.data.SubwayState
 import app.disha.routing.CitiBike
@@ -26,8 +30,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val subwayRepo = SubwayRepository(app)
@@ -44,7 +46,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var results by mutableStateOf<List<Place>>(emptyList()); private set
     var searching by mutableStateOf(false); private set
     var searchError by mutableStateOf<String?>(null); private set
-    var recents by mutableStateOf(loadRecents()); private set
+    var recents by mutableStateOf(PlaceJson.places(prefs.getString("recents", null))); private set
+    var saved by mutableStateOf(PlaceJson.saved(prefs.getString("saved", null)).ordered()); private set
     private var searchJob: Job? = null
 
     // Directions
@@ -98,6 +101,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         selectedMode = null
         plan()
     }
+
+    /** Directions to [p], whatever the search was last opened for. */
+    fun goTo(p: Place) { searchingFor = Target.DESTINATION; choose(p) }
 
     fun swap() {
         val d = destination ?: return
@@ -204,20 +210,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun remember(p: Place) {
         recents = (listOf(p) + recents.filter { it.name != p.name || it.address != p.address }).take(8)
-        val arr = JSONArray()
-        recents.forEach {
-            arr.put(JSONObject().put("n", it.name).put("a", it.address).put("lat", it.pos.lat).put("lon", it.pos.lon)
-                .put("k", it.kind.name).put("s", it.stationIndex).put("r", it.routes.joinToString(" ")))
-        }
-        prefs.edit().putString("recents", arr.toString()).apply()
+        prefs.edit().putString("recents", PlaceJson.places(recents)).apply()
     }
 
-    private fun loadRecents(): List<Place> = runCatching {
-        val arr = JSONArray(prefs.getString("recents", "[]"))
-        (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            Place(o.getString("n"), o.getString("a"), LatLon(o.getDouble("lat"), o.getDouble("lon")),
-                Place.Kind.valueOf(o.getString("k")), o.getInt("s"), o.getString("r").split(' ').filter { it.isNotEmpty() })
-        }
-    }.getOrDefault(emptyList())
+    // Saved places
+    fun savedFor(p: Place?): SavedPlace? = p?.let { q -> saved.firstOrNull { it.place.sameAs(q) } }
+
+    /** The nickname for a saved place, otherwise its own name. */
+    fun displayName(p: Place?): String = savedFor(p)?.nickname ?: p?.name.orEmpty()
+
+    fun save(p: Place, nickname: String) {
+        val nick = nickname.trim().ifEmpty { p.name }
+        val i = saved.indexOfFirst { it.place.sameAs(p) }
+        saved = (if (i >= 0) saved.toMutableList().also { it[i] = it[i].copy(nickname = nick) } else saved + SavedPlace(nick, p)).ordered()
+        prefs.edit().putString("saved", PlaceJson.saved(saved)).apply()
+    }
+
+    fun unsave(p: Place) {
+        saved = saved.filterNot { it.place.sameAs(p) }
+        prefs.edit().putString("saved", PlaceJson.saved(saved)).apply()
+    }
 }

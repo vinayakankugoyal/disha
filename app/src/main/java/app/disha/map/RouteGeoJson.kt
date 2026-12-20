@@ -2,12 +2,13 @@ package app.disha.map
 
 import app.disha.data.LatLon
 import app.disha.data.Place
+import app.disha.data.SavedPlace
 import app.disha.routing.Journey
 import app.disha.routing.Leg
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Turns a journey into GeoJSON for the "route" and "marks" map sources. */
+/** GeoJSON for the map's overlay sources: the trip ("route", "marks") and saved places ("saved"). */
 object RouteGeoJson {
     private const val CITI_BLUE = "#0A84D6"
 
@@ -44,6 +45,13 @@ object RouteGeoJson {
         val start = j?.legs?.firstOrNull { it.path.isNotEmpty() }?.path?.first() ?: origin
         if (start != null && j != null) feats.put(feature(point(start), JSONObject().put("kind", "origin")))
         if (dest != null) feats.put(feature(point(dest.pos), JSONObject().put("kind", "dest").put("label", dest.name)))
+        return collection(feats)
+    }
+
+    /** Each saved place as a point, with its nickname and its index in the saved list (for taps). */
+    fun saved(places: List<IndexedValue<SavedPlace>>): String {
+        val feats = JSONArray()
+        places.forEach { (i, s) -> feats.put(feature(point(s.place.pos), JSONObject().put("name", s.nickname).put("i", i))) }
         return collection(feats)
     }
 

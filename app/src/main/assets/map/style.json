@@ -12,7 +12,8 @@
     "subway": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } },
     "stations": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } },
     "route": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } },
-    "marks": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } }
+    "marks": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } },
+    "saved": { "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } }
   },
   "layers": [
     { "id": "background", "type": "background", "paint": { "background-color": "@land" } },
@@ -195,6 +196,12 @@
       "filter": ["match", ["get", "class"], ["city", "town", "borough"], true, false],
       "layout": { "text-field": ["coalesce", ["get", "name_en"], ["get", "name"]], "text-font": ["Noto Sans Bold"], "text-size": 15 },
       "paint": { "text-color": "@placeLabel", "text-halo-color": "@labelHalo", "text-halo-width": 1.8 } },
+    { "id": "saved", "type": "symbol", "source": "saved", "minzoom": 10,
+      "layout": { "icon-image": "star", "icon-allow-overlap": true,
+        "icon-size": ["interpolate", ["linear"], ["zoom"], 10, 0.55, 13, 0.8, 16, 1],
+        "text-field": ["step", ["zoom"], "", 13, ["get", "name"]], "text-font": ["Noto Sans Bold"], "text-size": 12,
+        "text-anchor": "top", "text-offset": [0, 1.3], "text-max-width": 8, "text-optional": true },
+      "paint": { "text-color": "@stationLabel", "text-halo-color": "@labelHalo", "text-halo-width": 1.8 } },
     { "id": "marks-label", "type": "symbol", "source": "marks", "filter": ["has", "label"],
       "layout": { "text-field": ["get", "label"], "text-font": ["Noto Sans Bold"], "text-size": 13, "text-anchor": "top",
         "text-offset": [0, 1.1], "text-max-width": 10, "symbol-sort-key": ["match", ["get", "kind"], "dest", 0, 1] },

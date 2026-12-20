@@ -7,6 +7,7 @@ An ad-free Android app for getting around New York City by **subway**, **Citi Bi
 - **Citi Bike**: walks you to the nearest dock with bikes, routes the ride on bike-friendly streets, and picks a drop-off dock with free spaces (live availability). It warns when a ride goes past the 30-minute limit.
 - **Walking**: turn-by-turn steps.
 - **Navigation mode**: follows you at street level in 3D, with the next instruction at the top.
+- **Saved places**: star any place or address and give it a nickname like Home or Work. Saved places sit one tap away under the search bar, come up first when you type their nickname, and show as gold stars on the map.
 
 No accounts, no ads, no Google services, no tracking. Everything it uses is free and public:
 

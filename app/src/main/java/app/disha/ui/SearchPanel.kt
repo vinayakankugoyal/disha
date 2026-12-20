@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -24,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Place
@@ -36,7 +38,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -53,6 +58,8 @@ import app.disha.MainViewModel
 import app.disha.data.Geo
 import app.disha.data.LatLon
 import app.disha.data.Place
+import app.disha.data.SavedPlace
+import app.disha.data.sameAs
 import app.disha.data.SubwayData
 
 @Composable
@@ -60,6 +67,14 @@ fun SearchPanel(vm: MainViewModel, subway: SubwayData?) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     val forOrigin = vm.searchingFor == MainViewModel.Target.ORIGIN
+    var editing by remember { mutableStateOf<Place?>(null) }
+    editing?.let { p -> SavePlaceDialog(vm, p) { editing = null } }
+
+    // Saved places whose nickname or name matches go above search results, and aren't repeated there.
+    val q = vm.query.trim().lowercase()
+    val savedHits = if (q.isEmpty()) emptyList() else vm.saved.filter { q in it.nickname.lowercase() || q in it.place.name.lowercase() }
+    val results = vm.results.filterNot { r -> savedHits.any { it.place.sameAs(r) } }
+    val recents = vm.recents.filter { vm.savedFor(it) == null }
 
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.statusBarsPadding().imePadding()) {
@@ -79,7 +94,7 @@ fun SearchPanel(vm: MainViewModel, subway: SubwayData?) {
                             textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { vm.results.firstOrNull()?.let(vm::choose) }),
+                            keyboardActions = KeyboardActions(onSearch = { (savedHits.firstOrNull()?.place ?: results.firstOrNull())?.let(vm::choose) }),
                             modifier = Modifier.fillMaxWidth().focusRequester(focus),
                         )
                     }
@@ -97,10 +112,14 @@ fun SearchPanel(vm: MainViewModel, subway: SubwayData?) {
                             vm.choose(Place("My location", "", vm.location ?: LatLon(0.0, 0.0), Place.Kind.MY_LOCATION))
                         }
                     }
-                    if (vm.recents.isNotEmpty()) {
+                    if (vm.saved.isNotEmpty()) {
+                        item { SectionTitle("Saved") }
+                        items(vm.saved) { s -> SavedRow(s, vm.location, subway, onEdit = { editing = s.place }) { vm.choose(s.place) } }
+                    }
+                    if (recents.isNotEmpty()) {
                         item { SectionTitle("Recent") }
-                        items(vm.recents) { p -> PlaceRow(p, vm.location, subway, recent = true) { vm.choose(p) } }
-                    } else if (!forOrigin) item {
+                        items(recents) { p -> PlaceRow(p, vm.location, subway, recent = true) { vm.choose(p) } }
+                    } else if (!forOrigin && vm.saved.isEmpty()) item {
                         Text(
                             "Try a station like “Union Sq”, a place like “MoMA”, or an address.",
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -109,10 +128,11 @@ fun SearchPanel(vm: MainViewModel, subway: SubwayData?) {
                     }
                 } else {
                     vm.searchError?.let { e -> item { Text(e, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(24.dp)) } }
-                    if (!vm.searching && vm.results.isEmpty() && vm.searchError == null && vm.query.trim().length >= 2) item {
+                    items(savedHits) { s -> SavedRow(s, vm.location, subway, onEdit = { editing = s.place }) { vm.choose(s.place) } }
+                    if (!vm.searching && results.isEmpty() && savedHits.isEmpty() && vm.searchError == null && vm.query.trim().length >= 2) item {
                         Text("No matches in New York City", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
                     }
-                    items(vm.results) { p -> PlaceRow(p, vm.location, subway, recent = false) { vm.choose(p) } }
+                    items(results) { p -> PlaceRow(p, vm.location, subway, recent = false) { vm.choose(p) } }
                 }
             }
         }
@@ -127,19 +147,37 @@ private fun SectionTitle(text: String) = Text(
 
 @Composable
 private fun PlaceRow(p: Place, here: LatLon?, subway: SubwayData?, recent: Boolean, onClick: () -> Unit) {
-    val routes = if (p.kind == Place.Kind.STATION && subway != null) p.routes.mapNotNull { id -> subway.routes.firstOrNull { it.id == id } } else emptyList()
-    val dist = here?.let { Geo.formatDistance(Geo.distance(it, p.pos)) }
+    val routes = lines(p, subway)
     ResultRow(
         if (recent) Icons.Rounded.History else Icons.Rounded.Place,
         if (recent) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
-        p.name, p.address, dist, routes.takeIf { it.isNotEmpty() }?.let { { RouteBullets(it, 18.dp) } }, onClick,
+        p.name, p.address, distance(here, p), routes.takeIf { it.isNotEmpty() }?.let { { RouteBullets(it, 18.dp) } }, onClick = onClick,
     )
 }
+
+/** A saved place: its nickname, with the real name (or the address, or a station's lines) under it. */
+@Composable
+private fun SavedRow(s: SavedPlace, here: LatLon?, subway: SubwayData?, onEdit: () -> Unit, onClick: () -> Unit) {
+    val p = s.place
+    val renamed = s.nickname != p.name
+    val routes = if (renamed) emptyList() else lines(p, subway)
+    ResultRow(
+        savedIcon(s.nickname), Gold, s.nickname, if (renamed) p.name else p.address, distance(here, p),
+        routes.takeIf { it.isNotEmpty() }?.let { { RouteBullets(it, 18.dp) } },
+        action = { IconButton(onClick = onEdit) { Icon(Icons.Rounded.Edit, "Edit ${s.nickname}", tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
+        onClick = onClick,
+    )
+}
+
+private fun lines(p: Place, subway: SubwayData?) =
+    if (p.kind == Place.Kind.STATION && subway != null) p.routes.mapNotNull { id -> subway.routes.firstOrNull { it.id == id } } else emptyList()
+
+private fun distance(here: LatLon?, p: Place) = here?.let { Geo.formatDistance(Geo.distance(it, p.pos)) }
 
 @Composable
 private fun ResultRow(
     icon: ImageVector, tint: Color, title: String, subtitle: String, trailing: String?,
-    badges: (@Composable () -> Unit)?, onClick: () -> Unit,
+    badges: (@Composable () -> Unit)?, action: (@Composable () -> Unit)? = null, onClick: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Row(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -153,6 +191,7 @@ private fun ResultRow(
                 else if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (trailing != null) Text(trailing, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
+            if (action != null) Box(Modifier.padding(start = 4.dp).offset(x = 12.dp)) { action() }
         }
         HorizontalDivider(Modifier.padding(start = 76.dp), color = MaterialTheme.colorScheme.outlineVariant)
     }

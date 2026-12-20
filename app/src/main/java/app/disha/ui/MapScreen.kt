@@ -4,6 +4,11 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,6 +41,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -65,6 +71,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -84,6 +91,7 @@ import app.disha.data.Geo
 import app.disha.data.LatLon
 import app.disha.data.SubwayState
 import app.disha.data.Place
+import app.disha.data.sameAs
 import app.disha.map.MapStyle
 import app.disha.map.RouteGeoJson
 import kotlinx.coroutines.delay
@@ -133,7 +141,7 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
     var sheetExpanded by remember { mutableStateOf(false) }
     val navBottomPx = WindowInsets.navigationBars.getBottom(density).coerceAtLeast(48)
     val journey = vm.shownJourney()
-    val instructions = remember(journey, vm.navigating) { if (vm.navigating && journey != null) instructionsFor(journey, vm.destination?.name ?: "") else emptyList() }
+    val instructions = remember(journey, vm.navigating) { if (vm.navigating && journey != null) instructionsFor(journey, vm.displayName(vm.destination)) else emptyList() }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r -> hasLocation = r.values.any { it } }
     LaunchedEffect(Unit) {
@@ -181,6 +189,17 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
         if (pts.isEmpty()) return@LaunchedEffect
         delay(120) // let the sheet measure itself first
         frame(m, pts, density.density, topPx, sheetPx)
+    }
+
+    // Gold stars for saved places. The one you're heading to already has the destination pin,
+    // and they all step aside while navigating.
+    val star = remember(density) { starBitmap(density.density) }
+    LaunchedEffect(style, vm.saved, vm.destination, vm.navigating) {
+        val s = style ?: return@LaunchedEffect
+        if (s.getImage("star") == null) s.addImage("star", star)
+        val dest = vm.destination
+        val shown = if (vm.navigating) emptyList() else vm.saved.withIndex().filterNot { dest != null && it.value.place.sameAs(dest) }
+        s.getSourceAs<GeoJsonSource>("saved")?.setGeoJson(RouteGeoJson.saved(shown))
     }
 
     // Paint the destination's building orange: find it once its tiles are on screen.
@@ -263,6 +282,15 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
                             bearing = m.cameraPosition.bearing
                             tilt = m.cameraPosition.tilt
                         }
+                        // Tap a saved place's star for directions there.
+                        m.addOnMapClickListener { at ->
+                            val p = m.projection.toScreenLocation(at)
+                            val r = 22 * density.density
+                            val hit = m.queryRenderedFeatures(RectF(p.x - r, p.y - r, p.x + r, p.y + r), "saved").firstOrNull()
+                            val saved = hit?.getNumberProperty("i")?.toInt()?.let { vm.saved.getOrNull(it) } ?: return@addOnMapClickListener false
+                            vm.goTo(saved.place)
+                            true
+                        }
                         map = m
                     }
                 }
@@ -286,7 +314,7 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
                 vm.navigating && instructions.isNotEmpty() -> NavBanner(instructions[navIndex.coerceAtMost(instructions.lastIndex)], vm.location)
                 vm.destination == null -> {
                     SearchBar(onClick = { vm.openSearch() })
-                    if (vm.recents.isNotEmpty()) RecentChips(vm)
+                    if (vm.recents.isNotEmpty() || vm.saved.isNotEmpty()) PlaceChips(vm)
                 }
             }
             SubwayStatus(subway, onRetry = vm::loadSubway, modifier = Modifier.align(Alignment.CenterHorizontally))
@@ -363,22 +391,27 @@ private fun SearchBar(onClick: () -> Unit) {
     }
 }
 
+/** Saved places, then recent ones, one tap from directions. */
 @Composable
-private fun RecentChips(vm: MainViewModel) {
+private fun PlaceChips(vm: MainViewModel) {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        vm.recents.take(5).forEach { p ->
-            Surface(onClick = { vm.openSearch(); vm.choose(p) }, shape = CircleShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp) {
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.History, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.width(6.dp))
-                    Text(p.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(IntrinsicWidthLimit))
-                }
-            }
+        vm.saved.forEach { s -> PlaceChip(savedIcon(s.nickname), Gold, s.nickname) { vm.goTo(s.place) } }
+        vm.recents.filter { vm.savedFor(it) == null }.take(5).forEach { p ->
+            PlaceChip(Icons.Rounded.History, MaterialTheme.colorScheme.onSurfaceVariant, p.name) { vm.goTo(p) }
         }
     }
 }
 
-private val IntrinsicWidthLimit = 140.dp
+@Composable
+private fun PlaceChip(icon: ImageVector, tint: Color, label: String, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = CircleShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(16.dp), tint = tint)
+            Spacer(Modifier.width(6.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp))
+        }
+    }
+}
 
 @Composable
 private fun MapButton(onClick: () -> Unit, content: @Composable () -> Unit) {
@@ -483,6 +516,29 @@ private fun buildingAt(m: MapLibreMap, s: Style, p: LatLon): Set<Long> {
     if (containing.isNotEmpty()) return containing
     return rings.map { (id, polys) -> id to polys.flatten().minOf { Geo.distance(p, it) } }
         .filter { it.second < 30 }.minByOrNull { it.second }?.let { setOf(it.first) }.orEmpty()
+}
+
+/** The map marker for a saved place: a white star on a gold disc with a white rim and a soft shadow. */
+private fun starBitmap(density: Float): Bitmap {
+    val size = (34 * density).toInt()
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val c = Canvas(bmp)
+    val r = size / 2f
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.color = 0x47000000; c.drawCircle(r, r + 1.5f * density, r - 2f * density, paint)
+    paint.color = android.graphics.Color.WHITE; c.drawCircle(r, r, r - 2.5f * density, paint)
+    paint.color = Gold.toArgb(); c.drawCircle(r, r, r - 4.5f * density, paint)
+    val outer = r * 0.5f; val inner = outer * 0.45f
+    val path = Path()
+    for (i in 0 until 10) {
+        val a = Math.toRadians(-90.0 + i * 36.0)
+        val len = if (i % 2 == 0) outer else inner
+        val x = r + len * kotlin.math.cos(a).toFloat(); val y = r + len * kotlin.math.sin(a).toFloat()
+        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    path.close()
+    paint.color = android.graphics.Color.WHITE; c.drawPath(path, paint)
+    return bmp
 }
 
 /**

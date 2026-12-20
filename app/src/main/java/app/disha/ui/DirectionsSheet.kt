@@ -37,6 +37,8 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -77,6 +79,8 @@ fun DirectionsSheet(vm: MainViewModel, expanded: Boolean, onExpanded: (Boolean) 
     val dest = vm.destination ?: return
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.62f).dp
     val journey = vm.shownJourney()
+    var editingSaved by remember { mutableStateOf(false) }
+    if (editingSaved) SavePlaceDialog(vm, dest) { editingSaved = false }
 
     Surface(
         modifier = modifier.fillMaxWidth().animateContentSize(),
@@ -95,13 +99,22 @@ fun DirectionsSheet(vm: MainViewModel, expanded: Boolean, onExpanded: (Boolean) 
 
             Row(Modifier.padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(dest.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val title = vm.displayName(dest)
+                    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (title != dest.name) Text(dest.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "From " + (vm.origin?.name ?: "my location") + " ▾",
+                        "From " + (vm.origin?.let { vm.displayName(it) } ?: "my location") + " ▾",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.clickable { vm.openSearch(MainViewModel.Target.ORIGIN) }.padding(vertical = 2.dp),
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (dest.kind != Place.Kind.MY_LOCATION) {
+                    val starred = vm.savedFor(dest) != null
+                    IconButton(onClick = { editingSaved = true }) {
+                        if (starred) Icon(Icons.Rounded.Star, "Edit saved place", tint = Gold)
+                        else Icon(Icons.Rounded.StarBorder, "Save place")
+                    }
                 }
                 IconButton(onClick = vm::swap) { Icon(Icons.Rounded.SwapVert, "Swap start and destination") }
                 IconButton(onClick = vm::clear) { Icon(Icons.Rounded.Close, "Close directions") }
@@ -126,7 +139,7 @@ fun DirectionsSheet(vm: MainViewModel, expanded: Boolean, onExpanded: (Boolean) 
                         }
                         return@Column
                     }
-                    Timeline(journey, dest)
+                    Timeline(journey, dest.copy(name = vm.displayName(dest)))
                     journey.notes.forEach {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
