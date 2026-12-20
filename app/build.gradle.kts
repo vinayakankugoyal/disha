@@ -1,8 +1,29 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+fun git(vararg args: String): String? = runCatching {
+    providers.exec { commandLine("git", *args); isIgnoreExitValue = true }
+        .standardOutput.asText.get().trim().ifEmpty { null }
+}.getOrNull()
+
+// The version follows git: the code is the number of commits, so every new
+// build installs over the last; the name is the latest tag, e.g. v0.2 -> "0.2".
+val commits = git("rev-list", "--count", "HEAD")?.toIntOrNull() ?: 1
+val version = git("describe", "--tags", "--always", "--dirty")?.removePrefix("v") ?: "dev"
+
+// Release key: from the environment on CI, else from ~/.android/disha-release.properties
+// (storeFile=..., password=...). Without one, release builds use the debug key.
+val releaseKey: Pair<File, String>? =
+    System.getenv("DISHA_KEYSTORE")?.let { File(it) to System.getenv("DISHA_KEYSTORE_PASSWORD").orEmpty() }
+        ?: File(System.getProperty("user.home"), ".android/disha-release.properties").takeIf { it.isFile }?.let { f ->
+            val p = Properties().apply { f.inputStream().use { load(it) } }
+            File(p.getProperty("storeFile")) to p.getProperty("password")
+        }
 
 android {
     namespace = "app.disha"
@@ -13,8 +34,17 @@ android {
         applicationId = "app.disha"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = commits
+        versionName = version
+    }
+
+    signingConfigs {
+        if (releaseKey != null) create("release") {
+            storeFile = releaseKey.first
+            storePassword = releaseKey.second
+            keyAlias = "disha"
+            keyPassword = releaseKey.second
+        }
     }
 
     buildTypes {
@@ -22,7 +52,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         }
     }
@@ -31,7 +61,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
 }
 
 dependencies {

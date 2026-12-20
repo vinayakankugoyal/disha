@@ -1,0 +1,41 @@
+# Push a tag like v0.2 to build a signed APK and publish it as a GitHub release.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the version code is the commit count
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Build
+        env:
+          DISHA_KEYSTORE_B64: ${{ secrets.DISHA_KEYSTORE_B64 }}
+          DISHA_KEYSTORE_PASSWORD: ${{ secrets.DISHA_KEYSTORE_PASSWORD }}
+        run: |
+          test -n "$DISHA_KEYSTORE_B64" || { echo "::error::The DISHA_KEYSTORE_B64 secret is not set"; exit 1; }
+          export DISHA_KEYSTORE="$RUNNER_TEMP/disha.jks"
+          echo "$DISHA_KEYSTORE_B64" | base64 -d > "$DISHA_KEYSTORE"
+          ./gradlew assembleRelease --console=plain
+          cp app/build/outputs/apk/release/app-release.apk "Disha-$GITHUB_REF_NAME.apk"
+          rm "$DISHA_KEYSTORE"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "Disha-$GITHUB_REF_NAME.apk" --title "Disha $GITHUB_REF_NAME" --generate-notes

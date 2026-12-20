@@ -19,6 +19,16 @@ No accounts, no ads, no Google services, no tracking. Everything it uses is free
 | Live subway times | MTA GTFS-realtime feeds |
 | Citi Bike docks | Citi Bike GBFS feed |
 
+## Install
+
+Needs Android 8 or newer.
+
+1. On your phone, open the [latest release](https://github.com/vinayakankugoyal/disha/releases/latest) and download `Disha-v….apk`.
+2. Open the downloaded file. Android asks you to allow installing apps from your browser ("Install unknown apps"). Allow it, then tap **Install**.
+3. If Play Protect says it doesn't recognise the app, choose to install anyway.
+
+New versions show up on the releases page; install them over the old one and your settings are kept. For automatic updates, add `https://github.com/vinayakankugoyal/disha` in [Obtainium](https://github.com/ImranR98/Obtainium).
+
 ## Build
 
 Requires Nix. `shell.nix` provides JDK 17 and the Android SDK:
@@ -28,20 +38,21 @@ nix-shell --run './gradlew assembleRelease'
 # -> app/build/outputs/apk/release/app-release.apk  (~24 MB, ARM phones)
 ```
 
-For a debug build that also runs on x86 emulators: `./gradlew assembleDebug`.
+For a debug build that also runs on x86 emulators: `./gradlew assembleDebug`. The version comes from git: the version code is the commit count and the name is the latest tag.
 
-## Install on your phone
+## Releasing
 
-Either:
+Tag a commit and push the tag. GitHub Actions builds the signed APK and publishes it as a release:
 
-- **USB**: turn on Developer options and USB debugging on the phone, then run `adb install app/build/outputs/apk/release/app-release.apk`.
-- **Copy the file**: send `app-release.apk` to the phone, open it, and allow "Install unknown apps" for the app you opened it with.
+```sh
+git tag v0.2 && git push origin v0.2
+```
 
-The release APK is signed with the local debug key. That's fine for personal use, but if you reinstall from a different machine you'll have to uninstall first.
+Releases are signed with the Disha key. GitHub has it in the `DISHA_KEYSTORE_B64` and `DISHA_KEYSTORE_PASSWORD` secrets, and local builds read it from `~/.android/disha-release.properties` (`storeFile=…`, `password=…`). Without that file, local release builds use the debug key and can't install over a released version without uninstalling first.
 
 ## Limitations
 
-- Public routing and search servers have fair-use limits, which are fine for one person's use.
+- Public routing and search servers have fair-use limits, which are fine for personal use and a few friends.
 - Subway lines in a route are drawn station-to-station rather than along the exact track.
 - Fares shown: subway $3.00 (2026). Citi Bike single ride from $4.99, plus a per-minute rate for e-bikes. Check Citi Bike for current pricing.
 
@@ -51,3 +62,7 @@ The release APK is signed with the local debug key. That's fine for personal use
 - `data/`: MTA GTFS import (`GtfsImporter`), live trains (`Realtime`), search (`Geocoder`).
 - `routing/`: subway planner (`SubwayRouter`, RAPTOR algorithm), `CitiBike`, `StreetRouter` (Valhalla).
 - `ui/`: Compose screens: map, search, directions sheet, navigation.
+
+## License
+
+[MIT](LICENSE). Map data © OpenStreetMap contributors.

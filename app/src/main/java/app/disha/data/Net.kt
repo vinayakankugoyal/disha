@@ -8,7 +8,7 @@ import java.net.URL
 import java.net.URLEncoder
 
 object Net {
-    private const val UA = "Disha/0.1 (Android; personal navigation app)"
+    private val UA = "Disha/${app.disha.BuildConfig.VERSION_NAME} (Android navigation app)"
 
     fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
