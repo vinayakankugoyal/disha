@@ -24,32 +24,65 @@ class SubwayRouter(private val data: SubwayData) {
     private val walkTransfers = data.transfers.filter { it.from != it.to }.groupBy { it.from }
     private val routeIdx = data.routes.withIndex().associate { it.value.id to it.index }
 
+    /** The schedule for one query: trains running around the departure time, and which ones stop where. */
+    private class Query(val patterns: List<QPattern>, val midnight: Long, val t0: Int) {
+        val patternsAt = HashMap<Int, MutableList<Pair<Int, Int>>>().also { m ->
+            patterns.forEachIndexed { pi, p -> p.stops.forEachIndexed { i, s -> m.getOrPut(s) { ArrayList() } += pi to i } }
+        }
+    }
+
     /**
-     * Up to three journeys, best first. Walking legs are straight-line estimates until refined.
-     * Searches twice, the second time only from stations close by, so a trip with much less walking
-     * is offered even when a far-away station would be a couple of minutes faster.
+     * Journeys, best first. Walking legs are straight-line estimates until refined.
+     *
+     * Searches twice for the quickest trips, the second time only from stations close by, so a trip
+     * with much less walking is offered even when a far-away station would be a couple of minutes
+     * faster. Then, since people have favourite lines, it adds the best trip starting on each line
+     * within a [LINE_WALK]-second walk of the start, and the best trip ending on each line within that
+     * walk of the destination, however long they take, keeping the best [MAX_OPTIONS].
      */
     fun plan(from: LatLon, to: LatLon, departEpoch: Long, live: LiveSnapshot?): List<Journey> {
-        val wide = search(from, to, departEpoch, live, 1100.0)
-        val near = search(from, to, departEpoch, live, 550.0)
-        return (wide + near)
-            .distinctBy { j -> j.legs.filterIsInstance<Leg.Ride>().joinToString { it.route.id + it.from.id + it.to.id } }
+        val day = Instant.ofEpochSecond(departEpoch).atZone(nyc).toLocalDate()
+        val midnight = day.atStartOfDay(nyc).toEpochSecond()
+        val t0 = (departEpoch - midnight).toInt()
+        val q = Query(buildPatterns(day, midnight, t0, live), midnight, t0)
+
+        val quickest = search(q, from, to, nearbyStations(from, 1100.0), nearbyStations(to, 1100.0)) + search(q, from, to, nearbyStations(from, 550.0), nearbyStations(to, 550.0))
+
+        val lineWalk = LINE_WALK * Geo.WALK_SPEED / Geo.GRID_DETOUR // straight-line meters
+        val access = nearbyStations(from, lineWalk); val egress = nearbyStations(to, lineWalk)
+        // One search per line, run side by side: each only reads the shared schedule.
+        val lines = if (access.isEmpty() || egress.isEmpty()) emptyList() else
+            linesAt(q, access, boarding = true).map { it to true } + linesAt(q, egress, boarding = false).map { it to false }
+        val byLine = lines.parallelStream().map { (r, starts) ->
+            (if (starts) search(q, from, to, access, egress, first = r) else search(q, from, to, access, egress, last = r)).minByOrNull(::score)
+        }.collect(java.util.stream.Collectors.toList()).filterNotNull()
+
+        return (quickest + byLine)
             .sortedBy { score(it) }
-            .take(3)
+            // The same lines in the same order are one option, whichever search found it.
+            .distinctBy { j -> j.legs.filterIsInstance<Leg.Ride>().joinToString { it.route.name } }
+            .take(MAX_OPTIONS)
     }
 
     /** Lower is better: arrival time, plus a nudge against transfers and against walking. */
     private fun score(j: Journey) = j.arrive + 360 * (j.legs.count { it is Leg.Ride } - 1) + j.walkMeters / Geo.WALK_SPEED * 0.4
 
-    private fun search(from: LatLon, to: LatLon, departEpoch: Long, live: LiveSnapshot?, radius: Double): List<Journey> {
-        val day = Instant.ofEpochSecond(departEpoch).atZone(nyc).toLocalDate()
-        val midnight = day.atStartOfDay(nyc).toEpochSecond()
-        val t0 = (departEpoch - midnight).toInt()
-        val patterns = buildPatterns(day, midnight, t0, live)
+    /** Lines you can board at (or get off at) these stations, going somewhere from there. */
+    private fun linesAt(q: Query, stations: List<Pair<Int, Int>>, boarding: Boolean): List<Int> =
+        stations.flatMap { (s, _) ->
+            q.patternsAt[s].orEmpty().filter { (pi, i) -> if (boarding) i < q.patterns[pi].stops.size - 1 else i > 0 }.map { q.patterns[it.first].route }
+        }.distinct()
 
-        val access = nearbyStations(from, radius)
-        val egress = nearbyStations(to, radius)
+    /**
+     * RAPTOR over [q]: one candidate per number of trains. [first] makes the trip start on that line;
+     * [last] makes it end on that line.
+     */
+    private fun search(
+        q: Query, from: LatLon, to: LatLon, access: List<Pair<Int, Int>>, egress: List<Pair<Int, Int>>,
+        first: Int? = null, last: Int? = null,
+    ): List<Journey> {
         if (access.isEmpty() || egress.isEmpty()) return emptyList()
+        val patterns = q.patterns; val t0 = q.t0
 
         val n = data.stations.size
         val arr = Array(MAX_ROUNDS + 1) { IntArray(n) { INF } }
@@ -66,17 +99,20 @@ class SubwayRouter(private val data: SubwayData) {
             val t = t0 + walk + ENTRY
             if (t < arr[0][s]) { arr[0][s] = t; best[s] = t; lType[0][s] = ACCESS; marked[s] = true }
         }
-        val patternsAt = HashMap<Int, MutableList<Pair<Int, Int>>>()
-        patterns.forEachIndexed { pi, p -> p.stops.forEachIndexed { i, s -> patternsAt.getOrPut(s) { ArrayList() } += pi to i } }
 
         var destBest = INF
         fun destBound() = destBest
         val egressMap = egress.toMap()
+        // With [last], the trip ends by getting off that line near the destination. That ride is kept
+        // here, per round, since another line may reach the same station sooner and take its label.
+        val lastAt = IntArray(MAX_ROUNDS + 1) { INF }
+        val lastRide = Array(MAX_ROUNDS + 1) { IntArray(4) }
 
         for (k in 1..MAX_ROUNDS) {
             // Collect patterns touching marked stations, with the earliest marked position.
             val queue = HashMap<Int, Int>()
-            for (s in 0 until n) if (marked[s]) patternsAt[s]?.forEach { (pi, i) ->
+            for (s in 0 until n) if (marked[s]) q.patternsAt[s]?.forEach { (pi, i) ->
+                if (k == 1 && first != null && patterns[pi].route != first) return@forEach
                 val cur = queue[pi]; if (cur == null || i < cur) queue[pi] = i
             }
             val newMarked = BooleanArray(n)
@@ -90,6 +126,10 @@ class SubwayRouter(private val data: SubwayData) {
                         if (t < best[s] && t < destBound()) {
                             arr[k][s] = t; best[s] = t; newMarked[s] = true
                             lType[k][s] = RIDE; lPattern[k][s] = pi; lTrip[k][s] = trip; lBoard[k][s] = board; lAlight[k][s] = i
+                        }
+                        if (last != null && p.route == last) egressMap[s]?.let { walk ->
+                            val at = t + EXIT + walk
+                            if (at < lastAt[k]) { lastAt[k] = at; lastRide[k] = intArrayOf(pi, trip, board, i); destBest = minOf(destBest, at) }
                         }
                     }
                     val prev = arr[k - 1][s]
@@ -114,7 +154,7 @@ class SubwayRouter(private val data: SubwayData) {
                     lType[k][tr.to] = TRANSFER; lFrom[k][tr.to] = s
                 }
             }
-            for ((s, walk) in egress) if (arr[k][s] < INF) destBest = minOf(destBest, arr[k][s] + EXIT + walk)
+            if (last == null) for ((s, walk) in egress) if (arr[k][s] < INF) destBest = minOf(destBest, arr[k][s] + EXIT + walk)
             marked = newMarked
             if (newMarked.none { it }) break
         }
@@ -122,7 +162,16 @@ class SubwayRouter(private val data: SubwayData) {
         // One candidate per number of trains, kept only if it gets there sooner than with fewer trains.
         val options = ArrayList<Journey>()
         var prevBest = INF
+        val accessMap = access.toMap()
         for (k in 1..MAX_ROUNDS) {
+            if (last != null) {
+                if (lastAt[k] >= prevBest - 60) continue
+                prevBest = lastAt[k]
+                val (pi, trip, b, a) = lastRide[k].toList()
+                reconstruct(k, patterns[pi].stops[a], q, arr, lType, lPattern, lTrip, lBoard, lAlight, lFrom, accessMap, egressMap, from, to, intArrayOf(pi, trip, b, a))
+                    ?.let { options += it }
+                continue
+            }
             var bs = -1; var bt = INF
             for ((s, walk) in egress) {
                 val a = arr[k][s]
@@ -130,36 +179,39 @@ class SubwayRouter(private val data: SubwayData) {
             }
             if (bs < 0 || bt >= prevBest - 60) continue
             prevBest = bt
-            reconstruct(k, bs, patterns, arr, lType, lPattern, lTrip, lBoard, lAlight, lFrom, access.toMap(), egressMap, from, to, midnight, t0)?.let { options += it }
+            reconstruct(k, bs, q, arr, lType, lPattern, lTrip, lBoard, lAlight, lFrom, accessMap, egressMap, from, to)?.let { options += it }
         }
         return options
     }
 
+    /** Walks the labels back from station [sEnd] in round [kEnd]; [lastRide] (pattern, trip, board, alight) is a final ride kept outside them. */
     private fun reconstruct(
-        kEnd: Int, sEnd: Int, patterns: List<QPattern>, arr: Array<IntArray>, lType: Array<ByteArray>,
+        kEnd: Int, sEnd: Int, q: Query, arr: Array<IntArray>, lType: Array<ByteArray>,
         lPattern: Array<IntArray>, lTrip: Array<IntArray>, lBoard: Array<IntArray>, lAlight: Array<IntArray>, lFrom: Array<IntArray>,
-        access: Map<Int, Int>, egress: Map<Int, Int>, from: LatLon, to: LatLon, midnight: Long, t0: Int,
+        access: Map<Int, Int>, egress: Map<Int, Int>, from: LatLon, to: LatLon, lastRide: IntArray? = null,
     ): Journey? {
+        val patterns = q.patterns; val midnight = q.midnight
         val legs = ArrayList<Leg>()
         var k = kEnd; var s = sEnd
         val st = data.stations
+        fun ride(pi: Int, tripIdx: Int, b: Int, a: Int) {
+            val p = patterns[pi]; val trip = p.trips[tripIdx]
+            val boardSt = p.stops[b]
+            val path = (b..a).map { LatLon(st[p.stops[it]].lat, st[p.stops[it]].lon) }
+            legs += Leg.Ride(
+                data.routes[p.route], p.headsign, st[boardSt], st[p.stops[a]],
+                midnight + trip.times[b], midnight + trip.times[a], a - b, path, trip.live,
+                alsoRoutes(p.route, boardSt, p.stops[a], patterns),
+                // The first train also lists ones coming before you'd walk there, in case you hurry.
+                trainTimes(p.route, boardSt, p.stops[a], midnight + trip.times[b],
+                    if (lType[k - 1][boardSt] == ACCESS) midnight + q.t0 else midnight + trip.times[b], patterns, midnight),
+            )
+            s = boardSt; k -= 1
+        }
+        if (lastRide != null) ride(lastRide[0], lastRide[1], lastRide[2], lastRide[3])
         while (true) {
             when (lType[k][s]) {
-                RIDE -> {
-                    val p = patterns[lPattern[k][s]]; val trip = p.trips[lTrip[k][s]]
-                    val b = lBoard[k][s]; val a = lAlight[k][s]
-                    val boardSt = p.stops[b]
-                    val path = (b..a).map { LatLon(st[p.stops[it]].lat, st[p.stops[it]].lon) }
-                    legs += Leg.Ride(
-                        data.routes[p.route], p.headsign, st[boardSt], st[p.stops[a]],
-                        midnight + trip.times[b], midnight + trip.times[a], a - b, path, trip.live,
-                        alsoRoutes(p.route, boardSt, p.stops[a], patterns),
-                        // The first train also lists ones coming before you'd walk there, in case you hurry.
-                        trainTimes(p.route, boardSt, p.stops[a], midnight + trip.times[b],
-                            if (lType[k - 1][boardSt] == ACCESS) midnight + t0 else midnight + trip.times[b], patterns, midnight),
-                    )
-                    s = boardSt; k -= 1
-                }
+                RIDE -> ride(lPattern[k][s], lTrip[k][s], lBoard[k][s], lAlight[k][s])
                 TRANSFER -> {
                     val f = lFrom[k][s]
                     val secs = arr[k][s] - arr[k][f]
@@ -296,6 +348,8 @@ class SubwayRouter(private val data: SubwayData) {
         const val EXIT = 60
         private const val DEFAULT_TRANSFER = 120
         private const val MAX_ROUNDS = 4
+        private const val MAX_OPTIONS = 10
+        private const val LINE_WALK = 15 * 60 // a walk to a station that is still worth it, for picking a favourite line
         private const val INF = Int.MAX_VALUE / 2
         private const val ACCESS: Byte = 1
         private const val RIDE: Byte = 2

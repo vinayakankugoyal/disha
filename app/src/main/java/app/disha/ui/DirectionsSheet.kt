@@ -249,6 +249,7 @@ private fun TimesRow(times: List<Leg.TrainTime>, planned: Long) {
 private fun SubwayOptions(vm: MainViewModel) {
     val opts = (vm.journeys[Mode.SUBWAY] as? JourneyResult.Ok)?.options ?: return
     if (opts.size < 2) return
+    val fastest = opts.minOf { it.arrive }
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         opts.forEachIndexed { i, o ->
             val sel = i == vm.subwayOption
@@ -260,6 +261,8 @@ private fun SubwayOptions(vm: MainViewModel) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     RouteBullets(o.legs.filterIsInstance<Leg.Ride>().map { it.route }, 18.dp)
                     Text("arrive ${Format.time(o.arrive)}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    val later = ((o.arrive - fastest) / 60).toInt()
+                    if (later > 0) Text("+$later min", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
