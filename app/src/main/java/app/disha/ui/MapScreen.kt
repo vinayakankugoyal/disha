@@ -46,7 +46,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Refresh
@@ -366,7 +365,7 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
                 vm.navigating && instructions.isNotEmpty() -> NavBanner(instructions[navIndex.coerceAtMost(instructions.lastIndex)], vm.location)
                 vm.destination == null && !vm.searchOpen && flying == null -> {
                     SearchBar(onClick = { vm.openSearch() })
-                    if (vm.recents.isNotEmpty() || vm.saved.isNotEmpty()) PlaceChips(vm) { flying = it }
+                    if (vm.saved.isNotEmpty()) PlaceChips(vm) { flying = it }
                 }
             }
             SubwayStatus(subway, onRetry = vm::loadSubway, modifier = Modifier.align(Alignment.CenterHorizontally))
@@ -454,13 +453,11 @@ private fun SearchBar(onClick: () -> Unit) {
 }
 
 /** Saved places, then recent ones, one tap from directions. */
+/** Saved places only; recents live in search. */
 @Composable
 private fun PlaceChips(vm: MainViewModel, onPick: (Place) -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         vm.saved.forEach { s -> PlaceChip(savedIcon(s.nickname), Gold, s.nickname) { onPick(s.place) } }
-        vm.recents.filter { vm.savedFor(it) == null }.take(5).forEach { p ->
-            PlaceChip(Icons.Rounded.History, MaterialTheme.colorScheme.onSurfaceVariant, p.name) { onPick(p) }
-        }
     }
 }
 
