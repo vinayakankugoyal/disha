@@ -427,6 +427,7 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
         AnimatedVisibility(vm.searchOpen && !mapSearch && flying == null, enter = fadeIn() + slideInVertically { it / 12 }, exit = fadeOut() + slideOutVertically { it / 12 }) {
             SearchPanel(vm, (subway as? SubwayState.Ready)?.data) { p -> if (vm.searchingFor == MainViewModel.Target.DESTINATION) flying = p else vm.choose(p) }
         }
+        if (vm.tunerOpen) TrainTuner(vm, onDismiss = vm::closeTuner)
     }
 }
 

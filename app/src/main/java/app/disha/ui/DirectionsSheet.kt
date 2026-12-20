@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -58,6 +59,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -248,9 +251,15 @@ private fun TimesRow(times: List<Leg.TrainTime>, planned: Long) {
 @Composable
 private fun SubwayOptions(vm: MainViewModel) {
     val opts = (vm.journeys[Mode.SUBWAY] as? JourneyResult.Ok)?.options ?: return
-    if (opts.size < 2) return
+    if (opts.isEmpty()) return
     val fastest = opts.minOf { it.arrive }
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(onClick = vm::openTuner, shape = CircleShape, color = MaterialTheme.colorScheme.primary) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.Tune, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                Text("Tune", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimary)
+            }
+        }
         opts.forEachIndexed { i, o ->
             val sel = i == vm.subwayOption
             Surface(
@@ -377,12 +386,9 @@ private fun StepsRow(rail: Rail, icon: @Composable () -> Unit, title: String, su
     }
 }
 
+/** A blinking green dot: this train's time is live. */
 @Composable
 private fun LiveBadge() {
     val pulse by rememberInfiniteTransition(label = "live").animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulse")
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(7.dp).alpha(pulse).background(Color(0xFF1DB954), CircleShape))
-        Spacer(Modifier.width(4.dp))
-        Text("Live", style = MaterialTheme.typography.labelSmall, color = Color(0xFF1DB954), fontWeight = FontWeight.Bold)
-    }
+    Box(Modifier.semantics { contentDescription = "Live" }.size(8.dp).alpha(pulse).background(Color(0xFF1DB954), CircleShape))
 }

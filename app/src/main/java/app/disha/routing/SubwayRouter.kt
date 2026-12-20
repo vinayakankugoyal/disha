@@ -32,40 +32,38 @@ class SubwayRouter(private val data: SubwayData) {
     }
 
     /**
-     * Journeys, best first. Walking legs are straight-line estimates until refined.
+     * Every trip worth offering, unranked: [TrainPrefs] puts them in order. Walking legs are
+     * straight-line estimates until refined.
      *
      * Searches twice for the quickest trips, the second time only from stations close by, so a trip
-     * with much less walking is offered even when a far-away station would be a couple of minutes
-     * faster. Then, since people have favourite lines, it adds the best trip starting on each line
-     * within a [LINE_WALK]-second walk of the start, and the best trip ending on each line within that
-     * walk of the destination, however long they take, keeping the best [MAX_OPTIONS].
+     * with much less walking is there even when a far-away station would be a couple of minutes
+     * faster. Then, since people have favourite lines, it adds trips starting on each line within a
+     * [walkLimit]-second walk of the start, and trips ending on each line within that walk of the
+     * destination, however long they take.
      */
-    fun plan(from: LatLon, to: LatLon, departEpoch: Long, live: LiveSnapshot?): List<Journey> {
+    fun plan(from: LatLon, to: LatLon, departEpoch: Long, live: LiveSnapshot?, walkLimit: Int = 15 * 60): List<Journey> {
         val day = Instant.ofEpochSecond(departEpoch).atZone(nyc).toLocalDate()
         val midnight = day.atStartOfDay(nyc).toEpochSecond()
         val t0 = (departEpoch - midnight).toInt()
         val q = Query(buildPatterns(day, midnight, t0, live), midnight, t0)
 
-        val quickest = search(q, from, to, nearbyStations(from, 1100.0), nearbyStations(to, 1100.0)) + search(q, from, to, nearbyStations(from, 550.0), nearbyStations(to, 550.0))
+        val wide = walkMeters(walkLimit); val close = minOf(550.0, wide)
+        val access = nearbyStations(from, wide); val egress = nearbyStations(to, wide)
+        val quickest = search(q, from, to, access, egress) +
+            if (close < wide) search(q, from, to, nearbyStations(from, close), nearbyStations(to, close)) else emptyList()
 
-        val lineWalk = LINE_WALK * Geo.WALK_SPEED / Geo.GRID_DETOUR // straight-line meters
-        val access = nearbyStations(from, lineWalk); val egress = nearbyStations(to, lineWalk)
         // One search per line, run side by side: each only reads the shared schedule.
         val lines = if (access.isEmpty() || egress.isEmpty()) emptyList() else
             linesAt(q, access, boarding = true).map { it to true } + linesAt(q, egress, boarding = false).map { it to false }
         val byLine = lines.parallelStream().map { (r, starts) ->
-            (if (starts) search(q, from, to, access, egress, first = r) else search(q, from, to, access, egress, last = r)).minByOrNull(::score)
-        }.collect(java.util.stream.Collectors.toList()).filterNotNull()
+            if (starts) search(q, from, to, access, egress, first = r) else search(q, from, to, access, egress, last = r)
+        }.collect(java.util.stream.Collectors.toList()).flatten()
 
-        return (quickest + byLine)
-            .sortedBy { score(it) }
-            // The same lines in the same order are one option, whichever search found it.
-            .distinctBy { j -> j.legs.filterIsInstance<Leg.Ride>().joinToString { it.route.name } }
-            .take(MAX_OPTIONS)
+        // The same trains between the same stations are one trip, whichever search found it.
+        return (quickest + byLine).distinctBy { j -> j.legs.filterIsInstance<Leg.Ride>().joinToString { it.route.id + it.from.id + it.to.id } }
     }
 
-    /** Lower is better: arrival time, plus a nudge against transfers and against walking. */
-    private fun score(j: Journey) = j.arrive + 360 * (j.legs.count { it is Leg.Ride } - 1) + j.walkMeters / Geo.WALK_SPEED * 0.4
+    private fun walkMeters(seconds: Int) = seconds * Geo.WALK_SPEED / Geo.GRID_DETOUR // straight line
 
     /** Lines you can board at (or get off at) these stations, going somewhere from there. */
     private fun linesAt(q: Query, stations: List<Pair<Int, Int>>, boarding: Boolean): List<Int> =
@@ -348,8 +346,6 @@ class SubwayRouter(private val data: SubwayData) {
         const val EXIT = 60
         private const val DEFAULT_TRANSFER = 120
         private const val MAX_ROUNDS = 4
-        private const val MAX_OPTIONS = 10
-        private const val LINE_WALK = 15 * 60 // a walk to a station that is still worth it, for picking a favourite line
         private const val INF = Int.MAX_VALUE / 2
         private const val ACCESS: Byte = 1
         private const val RIDE: Byte = 2
