@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.History
@@ -59,6 +60,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,6 +77,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -95,6 +98,8 @@ import app.disha.data.sameAs
 import app.disha.map.MapStyle
 import app.disha.map.RouteGeoJson
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -139,6 +144,16 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
     var topPx by remember { mutableIntStateOf(0) }
     var navIndex by remember { mutableIntStateOf(0) }
     var sheetExpanded by remember { mutableStateOf(false) }
+    // Map search: results as pins, the camera fitting them as you type, and a swoop onto the one you pick.
+    var camera by remember { mutableIntStateOf(0) } // ticks on every camera move, so pins follow the map
+    var flying by remember { mutableStateOf<Place?>(null) }
+    var searchTop by remember { mutableIntStateOf(0) }
+    var searchBottom by remember { mutableIntStateOf(0) }
+    val resultList = rememberLazyListState()
+    val focusedCard by remember { derivedStateOf { centeredCard(resultList) } }
+    val mapSearch = vm.searchOpen && vm.searchingFor == MainViewModel.Target.DESTINATION
+    val items = if (mapSearch) searchItems(vm) else emptyList()
+    val keyboard = LocalSoftwareKeyboardController.current
     val navBottomPx = WindowInsets.navigationBars.getBottom(density).coerceAtLeast(48)
     val journey = vm.shownJourney()
     val instructions = remember(journey, vm.navigating) { if (vm.navigating && journey != null) instructionsFor(journey, vm.displayName(vm.destination)) else emptyList() }
@@ -194,12 +209,48 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
     // Gold stars for saved places. The one you're heading to already has the destination pin,
     // and they all step aside while navigating.
     val star = remember(density) { starBitmap(density.density) }
-    LaunchedEffect(style, vm.saved, vm.destination, vm.navigating) {
+    LaunchedEffect(style, vm.saved, vm.destination, vm.navigating, vm.searchOpen, flying) {
         val s = style ?: return@LaunchedEffect
         if (s.getImage("star") == null) s.addImage("star", star)
         val dest = vm.destination
-        val shown = if (vm.navigating) emptyList() else vm.saved.withIndex().filterNot { dest != null && it.value.place.sameAs(dest) }
+        val hide = vm.navigating || vm.searchOpen || flying != null // search draws its own pins
+        val shown = if (hide) emptyList() else vm.saved.withIndex().filterNot { dest != null && it.value.place.sameAs(dest) }
         s.getSourceAs<GeoJsonSource>("saved")?.setGeoJson(RouteGeoJson.saved(shown))
+    }
+
+    // As results come in, ease the camera to fit their pins between the search box and the cards:
+    // wide while the search is vague, closing in as it narrows.
+    val itemsKey = items.map { it.place.pos }
+    LaunchedEffect(mapSearch, itemsKey, searchTop, searchBottom) {
+        val m = map ?: return@LaunchedEffect
+        if (!mapSearch || flying != null || itemsKey.isEmpty() || searchBottom == 0) return@LaunchedEffect
+        delay(150)
+        val b = LatLngBounds.Builder().apply {
+            itemsKey.forEach { include(LatLng(it.lat, it.lon)) }
+            if (itemsKey.size == 1) itemsKey[0].let { include(LatLng(it.lat + 0.003, it.lon + 0.003)); include(LatLng(it.lat - 0.003, it.lon - 0.003)) }
+        }.build()
+        val pad = (40 * density.density).toInt()
+        val cam = m.getCameraForLatLngBounds(b, intArrayOf(pad, searchTop + pad * 2, pad, searchBottom + pad), m.cameraPosition.bearing, 50.0) ?: return@LaunchedEffect
+        m.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(cam).zoom(cam.zoom.coerceAtMost(16.2)).build()), 900)
+    }
+
+    // Picking a place: drop the keyboard, swoop down onto it in 3D, then open directions there.
+    LaunchedEffect(flying) {
+        val p = flying ?: return@LaunchedEffect
+        keyboard?.hide()
+        map?.let { m ->
+            val swoop = CameraPosition.Builder().target(LatLng(p.pos.lat, p.pos.lon)).zoom(17.3).tilt(62.0)
+                .bearing(m.cameraPosition.bearing + 40).padding(0.0, 0.0, 0.0, 0.0).build()
+            suspendCancellableCoroutine { done ->
+                m.animateCamera(CameraUpdateFactory.newCameraPosition(swoop), 1700, object : MapLibreMap.CancelableCallback {
+                    override fun onFinish() { if (done.isActive) done.resume(Unit) }
+                    override fun onCancel() { if (done.isActive) done.resume(Unit) }
+                })
+            }
+            delay(350)
+        }
+        vm.goTo(p)
+        flying = null
     }
 
     // Paint the destination's building orange: find it once its tiles are on screen.
@@ -281,6 +332,7 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
                         m.addOnCameraMoveListener {
                             bearing = m.cameraPosition.bearing
                             tilt = m.cameraPosition.tilt
+                            camera++
                         }
                         // Tap a saved place's star for directions there.
                         m.addOnMapClickListener { at ->
@@ -288,7 +340,7 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
                             val r = 22 * density.density
                             val hit = m.queryRenderedFeatures(RectF(p.x - r, p.y - r, p.x + r, p.y + r), "saved").firstOrNull()
                             val saved = hit?.getNumberProperty("i")?.toInt()?.let { vm.saved.getOrNull(it) } ?: return@addOnMapClickListener false
-                            vm.goTo(saved.place)
+                            flying = saved.place
                             true
                         }
                         map = m
@@ -312,9 +364,9 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
         ) {
             when {
                 vm.navigating && instructions.isNotEmpty() -> NavBanner(instructions[navIndex.coerceAtMost(instructions.lastIndex)], vm.location)
-                vm.destination == null -> {
+                vm.destination == null && !vm.searchOpen && flying == null -> {
                     SearchBar(onClick = { vm.openSearch() })
-                    if (vm.recents.isNotEmpty() || vm.saved.isNotEmpty()) PlaceChips(vm)
+                    if (vm.recents.isNotEmpty() || vm.saved.isNotEmpty()) PlaceChips(vm) { flying = it }
                 }
             }
             SubwayStatus(subway, onRetry = vm::loadSubway, modifier = Modifier.align(Alignment.CenterHorizontally))
@@ -322,7 +374,7 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
 
         // Floating map buttons sit just above whatever sheet is showing.
         val controlsBottom by animateDpAsState(with(density) { sheetPx.toDp() } + 16.dp, label = "controls")
-        if (!(sheetExpanded && vm.destination != null && !vm.navigating)) Column(
+        if (!(sheetExpanded && vm.destination != null && !vm.navigating) && !vm.searchOpen && flying == null) Column(
             Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = controlsBottom).let { if (sheetPx == 0) it.navigationBarsPadding() else it },
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.End,
@@ -363,7 +415,17 @@ fun MapScreen(vm: MainViewModel = viewModel()) {
             }
         }
 
-        AnimatedVisibility(vm.searchOpen, enter = fadeIn() + slideInVertically { it / 12 }, exit = fadeOut() + slideOutVertically { it / 12 }) {
+        // Searching for where to go happens on the map; choosing a starting point keeps the full list.
+        val m = map
+        if (m != null && (mapSearch || flying != null)) {
+            val pins = flying?.let { f -> items.filter { it.place.sameAs(f) }.ifEmpty { listOf(flyingItem(vm, f)) } } ?: items
+            SearchPins(m, pins, if (flying != null) 0 else focusedCard, flying, camera) { flying = it.place }
+        }
+        if (mapSearch) MapSearch(
+            vm, (subway as? SubwayState.Ready)?.data, items, resultList, focusedCard, picking = flying != null,
+            screenHeight = mapView.height, onTop = { searchTop = it }, onBottom = { searchBottom = it }, onPick = { flying = it.place },
+        )
+        AnimatedVisibility(vm.searchOpen && !mapSearch, enter = fadeIn() + slideInVertically { it / 12 }, exit = fadeOut() + slideOutVertically { it / 12 }) {
             SearchPanel(vm, (subway as? SubwayState.Ready)?.data)
         }
     }
@@ -393,11 +455,11 @@ private fun SearchBar(onClick: () -> Unit) {
 
 /** Saved places, then recent ones, one tap from directions. */
 @Composable
-private fun PlaceChips(vm: MainViewModel) {
+private fun PlaceChips(vm: MainViewModel, onPick: (Place) -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        vm.saved.forEach { s -> PlaceChip(savedIcon(s.nickname), Gold, s.nickname) { vm.goTo(s.place) } }
+        vm.saved.forEach { s -> PlaceChip(savedIcon(s.nickname), Gold, s.nickname) { onPick(s.place) } }
         vm.recents.filter { vm.savedFor(it) == null }.take(5).forEach { p ->
-            PlaceChip(Icons.Rounded.History, MaterialTheme.colorScheme.onSurfaceVariant, p.name) { vm.goTo(p) }
+            PlaceChip(Icons.Rounded.History, MaterialTheme.colorScheme.onSurfaceVariant, p.name) { onPick(p) }
         }
     }
 }

@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.disha.MainViewModel
@@ -62,10 +63,38 @@ import app.disha.data.SavedPlace
 import app.disha.data.sameAs
 import app.disha.data.SubwayData
 
+/** The search box: back, the query (focused on open), and a spinner or clear button. */
 @Composable
-fun SearchPanel(vm: MainViewModel, subway: SubwayData?) {
+fun SearchField(vm: MainViewModel, placeholder: String, shadow: Dp, onSubmit: () -> Unit, modifier: Modifier = Modifier) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
+    Surface(
+        shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface, shadowElevation = shadow,
+        modifier = modifier.padding(horizontal = 12.dp, vertical = 10.dp).fillMaxWidth(),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(56.dp)) {
+            IconButton(onClick = vm::closeSearch) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+            Box(Modifier.weight(1f)) {
+                if (vm.query.isEmpty()) Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 17.sp)
+                BasicTextField(
+                    value = vm.query, onValueChange = vm::onQuery, singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                )
+            }
+            when {
+                vm.searching -> CircularProgressIndicator(Modifier.padding(end = 16.dp).size(20.dp), strokeWidth = 2.dp)
+                vm.query.isNotEmpty() -> IconButton(onClick = { vm.onQuery("") }) { Icon(Icons.Rounded.Close, "Clear") }
+            }
+        }
+    }
+}
+
+@Composable
+fun SearchPanel(vm: MainViewModel, subway: SubwayData?) {
     val forOrigin = vm.searchingFor == MainViewModel.Target.ORIGIN
     var editing by remember { mutableStateOf<Place?>(null) }
     editing?.let { p -> SavePlaceDialog(vm, p) { editing = null } }
@@ -78,32 +107,10 @@ fun SearchPanel(vm: MainViewModel, subway: SubwayData?) {
 
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.statusBarsPadding().imePadding()) {
-            Surface(
-                shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp).fillMaxWidth(),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(56.dp)) {
-                    IconButton(onClick = vm::closeSearch) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-                    Box(Modifier.weight(1f)) {
-                        if (vm.query.isEmpty()) Text(
-                            if (forOrigin) "Choose starting point" else "Search places, addresses, stations",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 17.sp,
-                        )
-                        BasicTextField(
-                            value = vm.query, onValueChange = vm::onQuery, singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { (savedHits.firstOrNull()?.place ?: results.firstOrNull())?.let(vm::choose) }),
-                            modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                        )
-                    }
-                    when {
-                        vm.searching -> CircularProgressIndicator(Modifier.padding(end = 16.dp).size(20.dp), strokeWidth = 2.dp)
-                        vm.query.isNotEmpty() -> IconButton(onClick = { vm.onQuery("") }) { Icon(Icons.Rounded.Close, "Clear") }
-                    }
-                }
-            }
+            SearchField(
+                vm, if (forOrigin) "Choose starting point" else "Search places, addresses, stations", shadow = 3.dp,
+                onSubmit = { (savedHits.firstOrNull()?.place ?: results.firstOrNull())?.let(vm::choose) },
+            )
 
             LazyColumn(Modifier.fillMaxSize()) {
                 if (vm.query.isEmpty()) {
@@ -169,7 +176,7 @@ private fun SavedRow(s: SavedPlace, here: LatLon?, subway: SubwayData?, onEdit: 
     )
 }
 
-private fun lines(p: Place, subway: SubwayData?) =
+internal fun lines(p: Place, subway: SubwayData?) =
     if (p.kind == Place.Kind.STATION && subway != null) p.routes.mapNotNull { id -> subway.routes.firstOrNull { it.id == id } } else emptyList()
 
 private fun distance(here: LatLon?, p: Place) = here?.let { Geo.formatDistance(Geo.distance(it, p.pos)) }
